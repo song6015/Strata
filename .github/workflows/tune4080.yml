@@ -1,0 +1,87 @@
+name: NemoChonk tune4080 Windows build
+
+# Build the community patch on a clean checkout.  This compiles and packages;
+# it does not run a model, install the engine, or claim a TPS improvement.
+
+on:
+  push:
+    branches: [ci/tune4080]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tune4080-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows-cuda13:
+    name: Windows x64 / CUDA 13.0 / NemoChonk tune4080
+    runs-on: windows-2022
+    timeout-minutes: 180
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Install CUDA 13.0 toolkit
+        shell: pwsh
+        run: |
+          winget install --id Nvidia.CUDA --exact --version 13.0 --silent --accept-package-agreements --accept-source-agreements
+          $cuda = 'C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v13.0'
+          if (-not (Test-Path (Join-Path $cuda 'bin\nvcc.exe'))) {
+            throw "CUDA 13.0 nvcc.exe was not installed at $cuda"
+          }
+          & (Join-Path $cuda 'bin\nvcc.exe') --version
+          "CUDA_ROOT=$cuda" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Locate MSVC, CMake and Ninja
+        shell: pwsh
+        run: |
+          $vs = & vswhere -latest -products * -requires Microsoft.Component.MSBuild -property installationPath
+          if (-not $vs) { throw "Visual Studio 2022 Build Tools with C++ was not found" }
+          $vcvars = Join-Path $vs 'VC\Auxiliary\Build\vcvars64.bat'
+          if (-not (Test-Path $vcvars)) { throw "vcvars64.bat was not found under $vs" }
+          "VCVARS=$vcvars" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          cmake --version
+          ninja --version
+
+      - name: Apply tune4080 patch
+        shell: pwsh
+        run: |
+          git apply --check tools/packaging/nemochonk/tune4080-v0.2.36.1.diff
+          git apply tools/packaging/nemochonk/tune4080-v0.2.36.1.diff
+          git diff --check
+          git status --short
+
+      - name: Build and package patched NemoChonk
+        shell: pwsh
+        run: |
+          python tools/packaging/nemochonk/build.py `
+            --backend cuda `
+            --platform windows-x86_64 `
+            --variant cuda13 `
+            --cmake-target ncx `
+            --cuda-root "$env:CUDA_ROOT" `
+            --vcvars "$env:VCVARS" `
+            --build-dir build-tune4080 `
+            --out out-tune4080 `
+            --jobs 4 > tune4080-build.log 2>&1
+          $code = $LASTEXITCODE
+          Get-Content tune4080-build.log
+          if ($code -ne 0) { throw "NemoChonk build failed; see tune4080-build.log" }
+
+      - name: Upload package and build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: strata-nemochonk-tune4080-windows-cuda13
+          path: |
+            out-tune4080/**
+            tune4080-build.log
+            build-tune4080/CMakeCache.txt
+          if-no-files-found: warn
+          retention-days: 14
