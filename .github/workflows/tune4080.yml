@@ -60,6 +60,9 @@ jobs:
       - name: Build and package patched NemoChonk
         shell: pwsh
         run: |
+          # CUDA 13 keeps its runtime DLLs in bin\x64 as well as bin; the packaged exe must be able to start for build.py's --version check
+          $env:PATH = "$env:CUDA_ROOT\bin;$env:CUDA_ROOT\bin\x64;" + $env:PATH
+          Get-ChildItem "$env:CUDA_ROOT\bin*" -Filter *.dll -ErrorAction SilentlyContinue | Select-Object -First 25 -ExpandProperty Name
           python tools/packaging/nemochonk/build.py `
             --backend cuda `
             --platform windows-x86_64 `
